@@ -1,0 +1,8 @@
+node_modules
+.next
+.env
+prisma/*.db*
+*.zip
+tsconfig.tsbuildinfo
+integration-kit/*.zip
+export-donnees/

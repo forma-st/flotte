@@ -1,0 +1,177 @@
+// Flotte FORMA'ST — base PostgreSQL (Neon, Supabase, Scaleway… ou Postgres local)
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// Rôles : ADMIN (tout + équipe), GESTIONNAIRE (toute la flotte), CONDUCTEUR (ses véhicules)
+model User {
+  id                String         @id @default(cuid())
+  email             String         @unique
+  name              String
+  passwordHash      String
+  role              String         @default("CONDUCTEUR")
+  active            Boolean        @default(true)
+  phone             String?
+  jobTitle          String?
+  sessionVersion    Int            @default(0)   // incrémenté pour révoquer toutes les sessions
+  totpSecret        String?                      // double authentification (secret chiffré)
+  totpEnabled       Boolean        @default(false)
+  totpLastStep      Int?                         // anti-rejeu du dernier code utilisé
+  recoveryCodes     String?                      // codes de secours (empreintes JSON)
+  lastLoginAt       DateTime?
+  passwordChangedAt DateTime?
+  notifications     Notification[]
+  vehicles          Vehicle[]
+  vehicleLogs       VehicleLog[]
+  tasks             Task[]         @relation("TaskAssignee")
+  tasksCreated      Task[]         @relation("TaskCreator")
+  createdAt         DateTime       @default(now())
+}
+
+model Setting {
+  key       String   @id
+  value     String
+  updatedAt DateTime @updatedAt
+}
+
+model Notification {
+  id        String    @id @default(cuid())
+  userId    String
+  user      User      @relation(fields: [userId], references: [id], onDelete: Cascade)
+  type      String    // TASK | SYSTEM
+  title     String
+  body      String?
+  link      String?
+  readAt    DateTime?
+  createdAt DateTime  @default(now())
+
+  @@index([userId, readAt])
+}
+
+model Task {
+  id          String    @id @default(cuid())
+  title       String
+  description String?
+  type        String    @default("TACHE")   // TACHE | APPEL | EMAIL | RDV | RELANCE
+  status      String    @default("A_FAIRE") // A_FAIRE | EN_COURS | BLOQUE | FAIT
+  priority    String    @default("NORMALE") // BASSE | NORMALE | HAUTE | URGENTE
+  dueDate     DateTime?
+  completedAt DateTime?
+  assigneeId  String?
+  assignee    User?     @relation("TaskAssignee", fields: [assigneeId], references: [id], onDelete: SetNull)
+  createdById String?
+  createdBy   User?     @relation("TaskCreator", fields: [createdById], references: [id], onDelete: SetNull)
+  vehicleId   String?
+  vehicle     Vehicle?  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  createdAt   DateTime  @default(now())
+  updatedAt   DateTime  @updatedAt
+
+  @@index([assigneeId, status])
+  @@index([dueDate])
+}
+
+model Vehicle {
+  id              String           @id @default(cuid())
+  plate           String           @unique // immatriculation normalisée (AB-123-CD)
+  brand           String?
+  model           String?
+  year            Int?
+  fuel            String?          // DIESEL | ESSENCE | HYBRIDE | ELECTRIQUE | GPL
+  vin             String?          // numéro de série (VIN)
+  site            String?          // agence / lieu de stationnement
+  ownership       String?          // ACHAT | LLD | LOA | LOCATION | CREDIT_BAIL
+  leaseCompany    String?          // loueur
+  leaseEndDate    DateTime?        // fin de contrat de location
+  leaseKm         Int?             // kilométrage contractuel
+  fuelCard        String?          // carte carburant
+  driverId        String?
+  driver          User?            @relation(fields: [driverId], references: [id], onDelete: SetNull)
+  currentKm       Int              @default(0)
+  serviceEveryKm  Int?             // révision tous les X km
+  nextServiceKm   Int?
+  nextServiceDate DateTime?
+  ctDate          DateTime?        // prochain contrôle technique
+  insuranceDate   DateTime?        // échéance assurance
+  notes           String?
+  active          Boolean          @default(true)
+  logs            VehicleLog[]
+  tasks           Task[]
+  alertFires      FleetAlertFire[]
+  createdAt       DateTime         @default(now())
+  updatedAt       DateTime         @updatedAt
+}
+
+model VehicleLog {
+  id          String   @id @default(cuid())
+  vehicleId   String
+  vehicle     Vehicle  @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  kind        String   // KM | REVISION | REPARATION | PNEUS | CT | CARBURANT | SINISTRE | AUTRE
+  date        DateTime
+  km          Int?
+  cost        Float?   // TTC
+  garage      String?
+  description String?
+  userId      String?
+  user        User?    @relation(fields: [userId], references: [id], onDelete: SetNull)
+  createdAt   DateTime @default(now())
+
+  @@index([vehicleId, date])
+}
+
+/** Règle d'alerte : une échéance ou une intervention déclenche des tâches et/ou des notifications. */
+model FleetAlertRule {
+  id        String           @id @default(cuid())
+  name      String
+  active    Boolean          @default(true)
+  trigger   String           // REVISION | CT | ASSURANCE | LEASE | KM_STALE | LOG
+  unit      String           @default("DAYS") // DAYS | KM (révision)
+  threshold Int              @default(30)
+  logKind   String?
+  minCost   Float?
+  actions   String           // JSON : [{kind: TASK|NOTIFY, …}]
+  fires     FleetAlertFire[]
+  createdAt DateTime         @default(now())
+  updatedAt DateTime         @updatedAt
+}
+
+/** Trace d'un déclenchement : une fois par échéance et par véhicule. */
+model FleetAlertFire {
+  id        String         @id @default(cuid())
+  ruleId    String
+  rule      FleetAlertRule @relation(fields: [ruleId], references: [id], onDelete: Cascade)
+  vehicleId String
+  vehicle   Vehicle        @relation(fields: [vehicleId], references: [id], onDelete: Cascade)
+  key       String
+  label     String
+  at        DateTime       @default(now())
+
+  @@unique([ruleId, vehicleId, key])
+  @@index([at])
+}
+
+model AuditLog {
+  id        String   @id @default(cuid())
+  at        DateTime @default(now())
+  userId    String?
+  email     String?
+  action    String
+  detail    String?
+  ip        String?
+  userAgent String?
+
+  @@index([at])
+  @@index([userId, at])
+}
+
+model RateHit {
+  id  String   @id @default(cuid())
+  key String
+  at  DateTime @default(now())
+
+  @@index([key, at])
+}
